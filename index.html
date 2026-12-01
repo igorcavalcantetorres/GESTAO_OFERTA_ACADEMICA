@@ -336,7 +336,6 @@
             "Tecnólogo em Agroecologia"
         ];
 
-        // Normaliza e padroniza nomes de cursos para evitar duplicações (ex: "Engenharia de Energia" -> "Eng. Energia")
         function canonicalizeCursoName(rawCurso) {
             const clean = String(rawCurso || "").trim();
             if (!clean) return "Curso Não Especificado";
@@ -386,11 +385,30 @@
         let originalWorkbook = null;
         let gradesData = {};
         let dictProfessores = {};
-        let listDisciplinasCatalog = []; // [{ codigo, nome, normName, ch, turma, sala, vagas }]
-        let dictDisciplinasByCode = {}; // Chave: CODIGO em maiúsculo -> { codigo, nome, ch, turma, sala, vagas }
+        let listDisciplinasCatalog = []; // [{ codigo, nome, normName, ch, chTotal, turma, sala, vagas }]
+        let dictDisciplinasByCode = {}; // Chave: CODIGO em maiúsculo -> { codigo, nome, ch, chTotal, turma, sala, vagas }
         let dictDisciplinasByName = {}; // Fallback para células antigas sem código explícito
         let sheetListForPrint = [];
         const DAY_ROW_SEARCH = ["SEGUNDA", "TERÇA", "QUARTA", "QUINTA", "SEXTA", "SÁBADO", "SABADO"];
+        const DAY_ORDER_MAP = {
+            "SEGUNDA": 1,
+            "TERCA": 2,
+            "QUARTA": 3,
+            "QUINTA": 4,
+            "SEXTA": 5,
+            "SABADO": 6,
+            "DOMINGO": 7
+        };
+
+        function getDaySortOrder(dayStr) {
+            const norm = String(dayStr || "")
+                .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+                .toUpperCase();
+            for (const key in DAY_ORDER_MAP) {
+                if (norm.includes(key)) return DAY_ORDER_MAP[key];
+            }
+            return 99;
+        }
 
         // ================= PERSISTÊNCIA (LOCALSTORAGE) =================
         const STORAGE_KEY = 'gestaoHorariosDb';
@@ -514,6 +532,7 @@
                 codigo: cleanCode || 'N/D',
                 nome: discName || '',
                 ch: 0,
+                chTotal: 0,
                 turma: 'N/D',
                 sala: 'N/D',
                 vagas: 'N/D'
@@ -658,7 +677,8 @@
                 discAoA.forEach(d => {
                     const keys = Object.keys(d);
                     const nomeKey = keys.find(k => k.toUpperCase().includes("NOME") || k.toUpperCase().includes("DISCIPLINA"));
-                    const chKey = keys.find(k => k.toUpperCase() === "HORA_SEMANAL" || k.toUpperCase().includes("HORA_SEMANAL") || k.toUpperCase().includes("HORA") || k.toUpperCase().includes("CH") || k.toUpperCase().includes("CARGA"));
+                    const chKey = keys.find(k => k.toUpperCase() === "HORA_SEMANAL" || k.toUpperCase().includes("HORA_SEMANAL") || (k.toUpperCase().includes("SEMANAL") && !k.toUpperCase().includes("TOTAL")) || k.toUpperCase() === "CH");
+                    const chTotalKey = keys.find(k => k.toUpperCase() === "HORA_TOTAL" || k.toUpperCase().includes("HORA_TOTAL") || k.toUpperCase().includes("CH_TOTAL") || k.toUpperCase().includes("CARGA_TOTAL") || k.toUpperCase() === "TOTAL");
                     const codKey = keys.find(k => k.toUpperCase() === "CODIGO" || k.toUpperCase() === "CÓDIGO");
                     const turmaKey = keys.find(k => k.toUpperCase() === "TURMA");
                     const salaKey = keys.find(k => k.toUpperCase() === "SALA");
@@ -666,6 +686,7 @@
                     
                     const nameVal = nomeKey ? d[nomeKey] : Object.values(d)[0];
                     const chVal = chKey ? d[chKey] : (Object.values(d).find(v => !isNaN(v)) || 0);
+                    const chTotalVal = chTotalKey ? d[chTotalKey] : 0;
                     const codVal = codKey ? String(d[codKey]).trim().toUpperCase() : "N/D";
                     const turmaVal = turmaKey ? String(d[turmaKey]).trim() : "N/D";
                     const salaVal = salaKey ? String(d[salaKey]).trim() : "N/D";
@@ -679,6 +700,7 @@
                             nome: rawName,
                             normName: normName,
                             ch: Number(chVal) || 0,
+                            chTotal: Number(chTotalVal) || 0,
                             turma: turmaVal,
                             sala: salaVal,
                             vagas: vagasVal
@@ -942,8 +964,10 @@
                 for (let r = data.meta.dayRowIdx + 1; r < aoa.length; r++) {
                     const row = aoa[r];
                     if (!row || !row[timeColIdx]) continue;
+                    const timeStr = String(row[timeColIdx]).trim();
                     
                     for (let c = timeColIdx + 1; c < daysRow.length; c++) {
+                        const dayStr = String(daysRow[c] || `Col_${c}`).trim();
                         const entries = parseGradeCellList(row[c]);
                         
                         entries.forEach(parsed => {
@@ -961,13 +985,29 @@
                                         codigo: displayCode,
                                         nome: parsed.disc,
                                         ch: metaData.ch,
+                                        chTotal: metaData.chTotal || 0,
+                                        sala: metaData.sala || 'N/D',
+                                        vagas: metaData.vagas || 'N/D',
+                                        turma: metaData.turma || 'N/D',
                                         grades: new Set(),
-                                        cursos: new Set()
+                                        cursos: new Set(),
+                                        schedules: [],
+                                        seenScheduleKeys: new Set()
                                     };
                                 }
                                 uniqueComponents[compUniqueKey].grades.add(sheetName);
                                 if (parsed.cursos && parsed.cursos.length > 0) {
                                     parsed.cursos.forEach(cur => uniqueComponents[compUniqueKey].cursos.add(canonicalizeCursoName(cur)));
+                                }
+
+                                const schedKey = `${dayStr}::${timeStr}::${sheetName}`;
+                                if (!uniqueComponents[compUniqueKey].seenScheduleKeys.has(schedKey)) {
+                                    uniqueComponents[compUniqueKey].seenScheduleKeys.add(schedKey);
+                                    uniqueComponents[compUniqueKey].schedules.push({
+                                        day: dayStr,
+                                        time: timeStr,
+                                        grade: sheetName
+                                    });
                                 }
                             }
                         });
@@ -976,14 +1016,23 @@
             }
 
             let totalCHDocente = 0;
+            let totalCHSemestralDocente = 0;
             let cursoTotalsMap = {}; // { "Curso": { ch: 0, count: 0, components: [], seenCompKeys: Set } }
             const componentsList = Object.values(uniqueComponents);
 
             componentsList.forEach(comp => {
                 totalCHDocente += comp.ch;
+                totalCHSemestralDocente += comp.chTotal;
+
+                // Ordena horários do componente por dia da semana e hora
+                comp.schedules.sort((a, b) => {
+                    const dayDiff = getDaySortOrder(a.day) - getDaySortOrder(b.day);
+                    if (dayDiff !== 0) return dayDiff;
+                    return a.time.localeCompare(b.time) || a.grade.localeCompare(b.grade);
+                });
+
                 const cursosDoComp = comp.cursos.size > 0 ? Array.from(comp.cursos) : ['Curso Não Especificado'];
                 const compDedupeKey = `${comp.codigo}::${normalizeDiscName(comp.nome)}`;
-
                 const uniqueCursosDoComp = Array.from(new Set(cursosDoComp.map(c => canonicalizeCursoName(c))));
 
                 uniqueCursosDoComp.forEach(curso => {
@@ -997,7 +1046,8 @@
                         cursoTotalsMap[curso].components.push({
                             codigo: comp.codigo,
                             nome: comp.nome,
-                            ch: comp.ch
+                            ch: comp.ch,
+                            chTotal: comp.chTotal
                         });
                     }
                 });
@@ -1007,6 +1057,7 @@
                 profId,
                 profName: dictProfessores[profId] || profId,
                 totalCH: totalCHDocente,
+                totalCHSemestral: totalCHSemestralDocente,
                 cursoTotalsMap,
                 componentsList
             };
@@ -1055,7 +1106,7 @@
                     <div style="border-bottom: 2px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end;">
                         <div>
                             <h1 style="font-size: 18px; font-weight: 800; color: #1e3a8a; margin: 0; text-transform: uppercase;">Relatório de Carga Horária Docente</h1>
-                            <p style="font-size: 11px; color: #475569; margin: 3px 0 0 0;">Distribuição de Carga Horária Total e por Curso (Semanal)</p>
+                            <p style="font-size: 11px; color: #475569; margin: 3px 0 0 0;">Componentes Curriculares, Horários, Salas, Vagas e Carga Horária Consolidada</p>
                         </div>
                         <div style="text-align: right; font-size: 10px; color: #64748b;">
                             Gerado em: ${dataAtual}<br>
@@ -1064,20 +1115,28 @@
                     </div>
             `;
 
-            // Detalhamento individual por professor (cada curso aparece uma única vez com a CH somada)
+            // Detalhamento individual por professor: Código, Disciplina, Horários, Sala, Vagas, CH Semanal e CH Total
             profReports.forEach(rep => {
-                const cursosKeys = Object.keys(rep.cursoTotalsMap).sort((a, b) => a.localeCompare(b));
-                
-                let cursosRowsHtml = cursosKeys.map(curso => {
-                    const info = rep.cursoTotalsMap[curso];
-                    const compsListStr = info.components
-                        .map(c => `${c.codigo !== 'N/D' ? '[' + c.codigo + '] ' : ''}${c.nome} (${c.ch}h)`)
-                        .join('; ');
+                const compsSorted = [...rep.componentsList].sort((a, b) =>
+                    a.nome.localeCompare(b.nome) || a.codigo.localeCompare(b.codigo)
+                );
+
+                let discRowsHtml = compsSorted.map(comp => {
+                    const horariosStr = comp.schedules.length > 0
+                        ? comp.schedules.map(s => `${s.day} (${s.time}) - ${s.grade}`).join('<br>')
+                        : '—';
+                    const salaStr = (comp.sala && comp.sala !== 'N/D') ? comp.sala : '—';
+                    const vagasStr = (comp.vagas && comp.vagas !== 'N/D') ? comp.vagas : '—';
+
                     return `
                         <tr>
-                            <td style="text-align: left; font-weight: bold; width: 32%;">${curso}</td>
-                            <td style="text-align: left; color: #334155;">${compsListStr}</td>
-                            <td style="text-align: right; font-weight: bold; width: 14%; color: #1e3a8a;">${info.ch}h</td>
+                            <td style="text-align: left; font-weight: bold; width: 10%; color: #1e3a8a;">${comp.codigo}</td>
+                            <td style="text-align: left; font-weight: 600; width: 25%; color: #0f172a;">${comp.nome}</td>
+                            <td style="text-align: left; font-size: 9px; width: 31%; color: #334155; line-height: 1.35;">${horariosStr}</td>
+                            <td style="text-align: center; font-weight: 600; width: 9%; color: #475569;">${salaStr}</td>
+                            <td style="text-align: center; font-weight: 600; width: 7%; color: #475569;">${vagasStr}</td>
+                            <td style="text-align: right; font-weight: bold; width: 9%; color: #334155;">${comp.ch}h</td>
+                            <td style="text-align: right; font-weight: bold; width: 9%; color: #0f172a;">${comp.chTotal > 0 ? comp.chTotal + 'h' : '—'}</td>
                         </tr>
                     `;
                 }).join('');
@@ -1089,26 +1148,30 @@
                                 ${rep.profName} <span style="font-weight: normal; font-size: 10px; color: #4338ca;">(Cód: ${rep.profId})</span>
                             </div>
                             <div style="font-size: 12px; font-weight: 900; background-color: #1e3a8a; color: #ffffff; padding: 3px 10px; border-radius: 4px;">
-                                Carga Horária Total: ${rep.totalCH}h
+                                Carga Horária Total: ${rep.totalCH}h${rep.totalCHSemestral > 0 ? ' (' + rep.totalCHSemestral + 'h semestrais)' : ''}
                             </div>
                         </div>
                         <table class="print-table" style="margin-bottom: 0; border: none;">
                             <thead>
                                 <tr>
-                                    <th style="text-align: left; border-top: none; border-left: none;">Curso Associado</th>
-                                    <th style="text-align: left; border-top: none;">Componentes Curriculares Vinculados</th>
-                                    <th style="text-align: right; border-top: none; border-right: none;">CH Total no Curso</th>
+                                    <th style="text-align: left; border-top: none; border-left: none;">Código</th>
+                                    <th style="text-align: left; border-top: none;">Disciplina</th>
+                                    <th style="text-align: left; border-top: none;">Horários</th>
+                                    <th style="text-align: center; border-top: none;">Sala</th>
+                                    <th style="text-align: center; border-top: none;">Vagas</th>
+                                    <th style="text-align: right; border-top: none;">CH Semanal</th>
+                                    <th style="text-align: right; border-top: none; border-right: none;">CH Total</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                ${cursosRowsHtml}
+                                ${discRowsHtml}
                             </tbody>
                         </table>
                     </div>
                 `;
             });
 
-            // Quadro Resumo Geral por Professor (apenas Professor e Carga Horária Total)
+            // Quadro Resumo Geral por Professor (apenas Professor e Carga Horária Total consolidada)
             html += `
                 <div class="print-avoid-break" style="margin-top: 24px;">
                     <h2 style="font-size: 14px; font-weight: 800; color: #1e3a8a; margin-bottom: 8px; text-transform: uppercase;">Quadro Resumo Geral por Professor</h2>
@@ -1116,20 +1179,20 @@
                         <thead>
                             <tr>
                                 <th style="text-align: left;">Professor</th>
-                                <th style="text-align: right; width: 22%;">Carga Horária Total</th>
+                                <th style="text-align: right; width: 28%;">Carga Horária Total</th>
                             </tr>
                         </thead>
                         <tbody>
                             ${profReports.map(rep => `
                                 <tr>
                                     <td style="text-align: left; font-weight: bold;">${rep.profName}</td>
-                                    <td style="text-align: right; font-weight: 900; color: #1e3a8a;">${rep.totalCH}h</td>
+                                    <td style="text-align: right; font-weight: 900; color: #1e3a8a;">${rep.totalCH}h${rep.totalCHSemestral > 0 ? ' (' + rep.totalCHSemestral + 'h)' : ''}</td>
                                 </tr>
                             `).join('')}
                         </tbody>
                     </table>
                     <p style="font-size: 9px; color: #64748b; margin-top: 6px;">
-                        * Nota: A Carga Horária Total do docente contabiliza cada componente curricular único apenas uma vez, mesmo quando compartilhado entre múltiplos cursos.
+                        * Nota: Cada componente curricular único é contabilizado apenas uma vez na carga horária do docente, mesmo quando compartilhado entre múltiplos cursos.
                     </p>
                 </div>
             </div>
